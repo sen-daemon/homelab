@@ -30,8 +30,6 @@ timeout 600 bash -c wait_for_backup_nas || {echo "backup nas not ready after 10 
 
 # TODO: rsync
 
-
-# TODO: check if sudo prompts for password
-ssh $BACKUP_NAS_SSH_HOST "sudo poweroff"
+ssh $BACKUP_NAS_SSH_HOST "sudo -n /sbin/shutdown -h now"
 
 wg-quick down $WG_INTERFACE
