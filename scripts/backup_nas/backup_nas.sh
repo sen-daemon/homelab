@@ -15,6 +15,7 @@ notify_failure() {
 trap 'notify_failure "$BASH_COMMAND"' ERR
 
 wait_for_backup_nas() {
+	sleep 60
 	until ssh -o ConnectTimeout=2 -o BatchMode=yes $BACKUP_NAS_SSH_HOST "test -d '$DST_DIR'" 2>/dev/null; do
 		sleep 10
 	done
