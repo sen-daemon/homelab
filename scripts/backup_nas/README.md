@@ -13,7 +13,8 @@ recoverable deletions, and push notifications via ntfy.sh.
 6. Shut down `nas_b`
 7. Bring WireGuard down (always, via trap)
 
-```mermaid flowchart LR
+```
+mermaid flowchart LR
     subgraph A["<b>Network A (on-site)</b>"]
         NASA["<b>Primary NAS</b><br/>runs nas-backup.sh"]
         KUMA["<b>Uptime Kuma</b><br/>heartbeat monitor"]
