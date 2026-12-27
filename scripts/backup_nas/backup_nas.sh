@@ -221,7 +221,6 @@ main() {
 	wait_for_backup_nas
 	backup
 	prune_old_version_dirs
-	shutdown_backup_nas
 	notify_success
 	log INFO "Backup complete"
 }
