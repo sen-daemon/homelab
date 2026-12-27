@@ -97,7 +97,15 @@ prune_old_logs() {
 	fi
 }
 
+shutdown_backup_nas() {
+	log INFO "Shutting down $BACKUP_NAS_SSH_ALIAS"
+	ssh "${SSH_OPTS[@]}" "$BACKUP_NAS_SSH_ALIAS" "sudo -n /sbin/shutdown -h now" \
+		|| log WARN "shutdown command returned non-zero (expected when connection drops)"
+}
+
 cleanup() {
+	shutdown_backup_nas
+
 	if wg show "$WG_INTERFACE" >/dev/null 2>&1; then
 		log INFO "Bringing WireGuard down: $WG_INTERFACE"
 		wg-quick down "$WG_INTERFACE" || log WARN "wg-quick down failed"
@@ -159,12 +167,6 @@ prune_old_version_dirs() {
 	ssh "${SSH_OPTS[@]}" "$BACKUP_NAS_SSH_ALIAS" \
 		"find '$VERSIONS_DIR' -mindepth 1 -maxdepth 1 -type d -mtime +${VERSION_RETENTION_DAYS} -exec rm -rf {} +" \
 		|| log WARN "version prune failed"
-}
-
-shutdown_backup_nas() {
-	log INFO "Shutting down $BACKUP_NAS_SSH_ALIAS"
-	ssh "${SSH_OPTS[@]}" "$BACKUP_NAS_SSH_ALIAS" "sudo -n /sbin/shutdown -h now" \
-		|| log WARN "shutdown command returned non-zero (expected when connection drops)"
 }
 
 ping_kuma_up() {
