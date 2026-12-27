@@ -12,6 +12,13 @@ CONN_WAIT_INTERVAL=10
 CONN_INITIAL_SLEEP=30
 WARNINGS=()
 
+SSH_OPTS=(
+  -o BatchMode=yes
+  -o ConnectTimeout=10
+  -o ServerAliveInterval=30
+  -o ServerAliveCountMax=20
+)
+
 setup_logging() {
   # --- Logging: timestamp every line, append to log, also echo to stdout ---
   mkdir -p "$(dirname "$LOG_FILE")"
@@ -61,7 +68,7 @@ check_required_vars_set() {
     "${KUMA_PUSH_URL:?}" \
     "${NTFY_TOPIC_URL:?}" \
     "${BACKUP_NAS_SSH_ALIAS:?}" \
-    "${RPI_HOST:?}"
+    "${RPI_SSH_ALIAS:?}"
 }
 
 load_config() {
@@ -109,8 +116,8 @@ connect_vpn() {
 }
 
 send_wol() {
-  log INFO "Sending WOL to $BACKUP_NAS_MAC via $RPI_HOST"
-  ssh "$RPI_HOST" "wakeonlan $BACKUP_NAS_MAC"
+  log INFO "Sending WOL to $BACKUP_NAS_MAC via $RPI_SSH_ALIAS"
+  ssh "${SSH_OPTS[@]}" "$RPI_SSH_ALIAS" "wakeonlan $BACKUP_NAS_MAC"
 }
 
 wait_for_backup_nas() {
@@ -118,7 +125,7 @@ wait_for_backup_nas() {
   sleep "$CONN_INITIAL_SLEEP"
 
   local attempt=0
-  until ssh "$BACKUP_NAS_SSH_ALIAS" "test -d '$DST_DIR'" 2>/dev/null; do
+  until ssh "${SSH_OPTS[@]}" "$BACKUP_NAS_SSH_ALIAS" "test -d '$DST_DIR'" 2>/dev/null; do
     attempt=$((attempt + 1))
     if ((attempt >= CONN_MAX_ATTEMPTS)); then
       log ERROR "$BACKUP_NAS_SSH_ALIAS not ready after $((CONN_MAX_ATTEMPTS * CONN_WAIT_INTERVAL))s"
@@ -136,6 +143,7 @@ backup() {
   rsync -aAXH --numeric-ids --partial --delete-after \
     --backup --backup-dir="$VERSIONS_DIR/$TODAY" \
     --info=stats2 \
+    -e "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=20" \
     "$SRC_DIR" \
     "$BACKUP_NAS_SSH_ALIAS:$DST_DIR/"
 
@@ -144,14 +152,14 @@ backup() {
 
 prune_old_version_dirs() {
   log INFO "Pruning version dirs older than ${VERSION_RETENTION_DAYS} days in $VERSIONS_DIR"
-  ssh "$BACKUP_NAS_SSH_ALIAS" \
+  ssh "${SSH_OPTS[@]}" "$BACKUP_NAS_SSH_ALIAS" \
     "find '$VERSIONS_DIR' -mindepth 1 -maxdepth 1 -type d -mtime +${VERSION_RETENTION_DAYS} -exec rm -rf {} +" \
     || log WARN "version prune failed"
 }
 
 shutdown_backup_nas() {
   log INFO "Shutting down $BACKUP_NAS_SSH_ALIAS"
-  ssh "$BACKUP_NAS_SSH_ALIAS" "sudo -n /sbin/shutdown -h now" \
+  ssh "${SSH_OPTS[@]}" "$BACKUP_NAS_SSH_ALIAS" "sudo -n /sbin/shutdown -h now" \
     || log WARN "shutdown command returned non-zero (expected when connection drops)"
 }
 
