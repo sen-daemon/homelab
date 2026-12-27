@@ -21,7 +21,7 @@ SSH_OPTS=(
 
 # --- Logging: timestamp every line, append to log, also echo to stdout ---
 mkdir -p "$(dirname "$LOG_FILE")"
-exec > >(awk '{ print strftime("[%Y-%m-%d %H:%M:%S]"), $0; fflush() }' | tee -a "$LOG_FILE") 2>&1
+exec > >(ts '[%Y-%m-%d %H:%M:%S]' | tee -a "$LOG_FILE") 2>&1
 
 log() {
 	local level="$1"; shift
