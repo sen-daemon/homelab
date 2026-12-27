@@ -156,7 +156,7 @@ backup() {
 		--backup --backup-dir="$VERSIONS_DIR/$TODAY" \
 		--info=stats2 \
 		-e "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=20" \
-		"$SRC_DIR/" 
+		"$SRC_DIR/" \
 		"$BACKUP_NAS_SSH_ALIAS:$DST_DIR/"
 
 	log INFO "rsync complete"
