@@ -1,36 +1,215 @@
 #!/bin/bash
-set -eE
+set -eEuo pipefail
+
+ENV_FILE="$HOME/nas-backup/backup.env"
+LOG_DIR="/var/log/nas-backup"
+LOG_FILE="${LOG_DIR}/$(date +%F_%H%M%S).log"
+LOG_RETENTION_DAYS=90
+LOCK_FILE="/var/lock/nas-backup.lock"
+VERSION_RETENTION_DAYS=90
+CONN_MAX_ATTEMPTS=60
+CONN_WAIT_INTERVAL=10
+CONN_INITIAL_SLEEP=30
+WARNINGS=()
+
+setup_logging() {
+  # --- Logging: timestamp every line, append to log, also echo to stdout ---
+  mkdir -p "$(dirname "$LOG_FILE")"
+  exec > >(awk '{ print strftime("[%Y-%m-%d %H:%M:%S]"), $0; fflush() }' | tee -a "$LOG_FILE") 2>&1
+}
+
+log() {
+  local level="$1"; shift
+  local msg="$*"
+  printf '[%s] %s\n' "$level" "$msg"
+  if [[ "$level" == "WARN" ]]; then
+    WARNINGS+=("$msg")
+  fi
+}
+
+format_warnings() {
+  if ((${#WARNINGS[@]} == 0)); then
+    return 0
+  fi
+  printf '\nWarnings (%d):\n' "${#WARNINGS[@]}"
+  printf -- '- %s\n' "${WARNINGS[@]}"
+}
 
 notify_failure() {
-	local exit_code=$?
-	local failed_cmd=$1
+  local exit_code=$?
+  local failed_cmd="${1:-unknown}"
+  local msg="NAS backup FAILED (exit $exit_code): ${failed_cmd}"
 
-	echo "ERROR: Script failed (exit code: $exit_code)" >&2
-	echo "Failed command: failed_cmd" >&2
+  log ERROR "$msg"
 
-	# TODO: email alert
-	# mail -s "NAS Backup Failure" $EMAIL_RECIPIENT
+  curl -fsS -m 10 --retry 3 --get \
+    --data-urlencode "status=down" \
+    --data-urlencode "msg=$msg" \
+    --data-urlencode "ping=" \
+    "$KUMA_PUSH_URL" \
+    || log WARN "kuma down push failed"
+
+  exit "$exit_code"
 }
 
-trap 'notify_failure "$BASH_COMMAND"' ERR
+check_required_vars_set() {
+  : "${WG_INTERFACE:?}" \
+    "${BACKUP_NAS_MAC:?}" \
+    "${SRC_DIR:?}" \
+    "${DST_DIR:?}" \
+    "${VERSIONS_DIR:?}" \
+    "${KUMA_PUSH_URL:?}" \
+    "${NTFY_TOPIC_URL:?}" \
+    "${BACKUP_NAS_SSH_ALIAS:?}" \
+    "${RPI_HOST:?}"
+}
+
+load_config() {
+  if [[ ! -f "$ENV_FILE" ]]; then
+    log ERROR "Missing env file: $ENV_FILE"
+    # KUMA_PUSH_URL unknown so no status down push
+    exit 1
+  fi
+
+  source "$ENV_FILE"
+  check_required_vars_set
+}
+
+acquire_lock() {
+  log INFO "acquiring lock file"
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    log WARN "Another backup is already running; exiting"
+    exit 0
+  fi
+}
+
+prune_old_logs() {
+  log INFO "Pruning logs older than ${LOG_RETENTION_DAYS} days"
+  if ! prune_out=$(find "$LOG_DIR" -maxdepth 1 -type f -name '*.log' -mtime +"$LOG_RETENTION_DAYS" -delete 2>&1); then
+    log WARN "log prune failed: $(printf '%s' "$prune_out" | tr '\n' ' ')"
+  fi
+}
+
+cleanup() {
+  if wg show "$WG_INTERFACE" >/dev/null 2>&1; then
+    log INFO "Bringing WireGuard down: $WG_INTERFACE"
+    wg-quick down "$WG_INTERFACE" || log WARN "wg-quick down failed"
+  fi
+}
+
+set_traps() {
+  trap 'notify_failure "$BASH_COMMAND"' ERR
+  trap cleanup EXIT
+}
+
+connect_vpn() {
+  log INFO "Bringing WireGuard up: $WG_INTERFACE"
+  wg-quick up "$WG_INTERFACE"
+}
+
+send_wol() {
+  log INFO "Sending WOL to $BACKUP_NAS_MAC via $RPI_HOST"
+  ssh "$RPI_HOST" "wakeonlan $BACKUP_NAS_MAC"
+}
 
 wait_for_backup_nas() {
-	sleep 30
-	until ssh -o ConnectTimeout=2 -o BatchMode=yes $BACKUP_NAS_SSH_HOST "test -d '$DST_DIR'" 2>/dev/null; do
-		sleep 10
-	done
+  log INFO "Waiting ${CONN_INITIAL_SLEEP}s for $BACKUP_NAS_SSH_ALIAS to boot..."
+  sleep "$CONN_INITIAL_SLEEP"
+
+  local attempt=0
+  until ssh "$BACKUP_NAS_SSH_ALIAS" "test -d '$DST_DIR'" 2>/dev/null; do
+    attempt=$((attempt + 1))
+    if ((attempt >= CONN_MAX_ATTEMPTS)); then
+      log ERROR "$BACKUP_NAS_SSH_ALIAS not ready after $((CONN_MAX_ATTEMPTS * CONN_WAIT_INTERVAL))s"
+      return 1
+    fi
+    sleep "$CONN_WAIT_INTERVAL"
+  done
+  log INFO "$BACKUP_NAS_SSH_ALIAS ready (attempt $attempt)"
 }
 
-ENV_FILE_PATH="./backup.env"
-source "$ENV_FILE_PATH"
+backup() {
+  local TODAY="$(date +%F)"
+  log INFO "rsync: $SRC_DIR -> $BACKUP_NAS_SSH_ALIAS:$DST_DIR (backup-dir $VERSIONS_DIR/$TODAY)"
 
-wg-quick up $WG_INTERFACE
-ssh $RPI_SSH_HOST "wakeonlan $BACKUP_NAS_MAC"
+  rsync -aAXH --numeric-ids --partial --delete-after \
+    --backup --backup-dir="$VERSIONS_DIR/$TODAY" \
+    --info=stats2 \
+    "$SRC_DIR" \
+    "$BACKUP_NAS_SSH_ALIAS:$DST_DIR/"
 
-timeout 600 bash -c wait_for_backup_nas || {echo "backup nas not ready after 10 minutes" >&2; exit 1; }
+  log INFO "rsync complete"
+}
 
-# TODO: rsync
+prune_old_version_dirs() {
+  log INFO "Pruning version dirs older than ${VERSION_RETENTION_DAYS} days in $VERSIONS_DIR"
+  ssh "$BACKUP_NAS_SSH_ALIAS" \
+    "find '$VERSIONS_DIR' -mindepth 1 -maxdepth 1 -type d -mtime +${VERSION_RETENTION_DAYS} -exec rm -rf {} +" \
+    || log WARN "version prune failed"
+}
 
-ssh $BACKUP_NAS_SSH_HOST "sudo -n /sbin/shutdown -h now"
+shutdown_backup_nas() {
+  log INFO "Shutting down $BACKUP_NAS_SSH_ALIAS"
+  ssh "$BACKUP_NAS_SSH_ALIAS" "sudo -n /sbin/shutdown -h now" \
+    || log WARN "shutdown command returned non-zero (expected when connection drops)"
+}
 
-wg-quick down $WG_INTERFACE
+ping_kuma_up() {
+  curl -fsS -m 10 --retry 3 --get \
+    --data-urlencode "status=up" \
+    --data-urlencode "msg=backup OK $(date -Iseconds)" \
+    --data-urlencode "ping=" \
+    "$KUMA_PUSH_URL" \
+    || log WARN "kuma up push failed"
+}
+
+publish_ntfy_ok() {
+  local notify_title notify_tags notify_body
+
+  if ((${#WARNINGS[@]} > 0)); then
+    notify_title="NAS backup OK (with ${#WARNINGS[@]} warning(s))"
+    notify_tags="warning"
+  else
+    notify_title="NAS backup OK"
+    notify_tags="white_check_mark"
+  fi
+
+  notify_body="NAS backup OK: $(date -Iseconds)$(format_warnings)"
+
+  curl -fsS -m 10 --retry 3 \
+    -H "Title: $notify_title" \
+    -H "Priority: default" \
+    -H "Tags: $notify_tags" \
+    -d "$notify_body" \
+    "${NTFY_TOPIC_URL}" \
+    || log WARN "ntfy OK publish failed"
+}
+
+notify_success() {
+  log INFO "sending success notifications"
+  ping_kuma_up
+  publish_ntfy_ok
+}
+
+init() {
+  setup_logging
+  load_config
+  set_traps
+  acquire_lock
+}
+
+main() {
+  init
+  prune_old_logs
+  connect_vpn
+  send_wol
+  wait_for_backup_nas
+  backup
+  prune_old_version_dirs
+  shutdown_backup_nas
+  notify_success
+  log INFO "Backup complete"
+}
+
+main
