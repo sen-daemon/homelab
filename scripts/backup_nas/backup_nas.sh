@@ -111,6 +111,11 @@ set_traps() {
 }
 
 connect_vpn() {
+  if wg show "$WG_INTERFACE" >/dev/null 2>&1; then
+    log INFO "WireGuard already up: $WG_INTERFACE"
+    return 0
+  fi
+
   log INFO "Bringing WireGuard up: $WG_INTERFACE"
   wg-quick up "$WG_INTERFACE"
 }
