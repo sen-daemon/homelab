@@ -142,14 +142,14 @@ wait_for_backup_nas() {
 
 backup() {
 	local TODAY="$(date +%F)"
-	log INFO "rsync: $SRC_DIR -> $BACKUP_NAS_SSH_ALIAS:$DST_DIR (backup-dir $VERSIONS_DIR/$TODAY)"
+	log INFO "rsync: $SRC_DIR -> $BACKUP_NAS_SSH_ALIAS:$DST_DIR (backup-dir $VERSIONS_DIR$TODAY)"
 
 	rsync -aAXH --numeric-ids --partial --delete-after \
 		--backup --backup-dir="$VERSIONS_DIR/$TODAY" \
 		--info=stats2 \
 		-e "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=20" \
 		"$SRC_DIR" \
-		"$BACKUP_NAS_SSH_ALIAS:$DST_DIR/"
+		"$BACKUP_NAS_SSH_ALIAS:$DST_DIR"
 
 	log INFO "rsync complete"
 }
