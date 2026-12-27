@@ -41,6 +41,7 @@ format_warnings() {
 }
 
 notify_failure() {
+	trap - ERR
 	local exit_code=$?
 	local failed_cmd="${1:-unknown}"
 	local msg="NAS backup FAILED (exit $exit_code): ${failed_cmd}"
@@ -144,6 +145,7 @@ backup() {
 	log INFO "rsync: $SRC_DIR -> $BACKUP_NAS_SSH_ALIAS:$DST_DIR (backup-dir $VERSIONS_DIR/$TODAY)"
 
 	rsync -aAXH --numeric-ids --partial --delete-after \
+		--omit-dir-times \
 		--backup --backup-dir="$VERSIONS_DIR/$TODAY" \
 		--info=stats2 \
 		-e "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=20" \
