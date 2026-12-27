@@ -204,7 +204,6 @@ notify_success() {
 }
 
 init() {
-	setup_logging
 	load_config
 	set_traps
 	acquire_lock
