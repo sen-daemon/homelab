@@ -92,8 +92,13 @@ acquire_lock() {
 
 prune_old_logs() {
 	log INFO "Pruning logs older than ${LOG_RETENTION_DAYS} days"
-	if ! prune_out=$(find "$LOG_DIR" -maxdepth 1 -type f -name '*.log' -mtime +"$LOG_RETENTION_DAYS" -delete 2>&1); then
-		log WARN "log prune failed: $(printf '%s' "$prune_out" | tr '\n' ' ')"
+	local pruned
+	if ! pruned=$(find "$LOG_DIR" -maxdepth 1 -type f -name '*.log' -mtime +"$LOG_RETENTION_DAYS" -print -delete 2>&1); then
+		log WARN "log prune failed: $(printf '%s' "$pruned" | tr '\n' ' ')"
+		return
+	fi
+	if [[ -n "$pruned" ]]; then
+		log INFO "Pruned logs: $(printf '%s' "$pruned" | tr '\n' ' ')"
 	fi
 }
 
@@ -164,9 +169,15 @@ backup() {
 
 prune_old_version_dirs() {
 	log INFO "Pruning version dirs older than ${VERSION_RETENTION_DAYS} days in $VERSIONS_DIR"
-	ssh "${SSH_OPTS[@]}" "$BACKUP_NAS_SSH_ALIAS" \
-		"find '$VERSIONS_DIR' -mindepth 1 -maxdepth 1 -type d -mtime +${VERSION_RETENTION_DAYS} -exec rm -rf {} +" \
-		|| log WARN "version prune failed"
+	local pruned
+	if ! pruned=$(ssh "${SSH_OPTS[@]}" "$BACKUP_NAS_SSH_ALIAS" \
+		"find '$VERSIONS_DIR' -mindepth 1 -maxdepth 1 -type d -mtime +${VERSION_RETENTION_DAYS} -print -exec rm -rf {} +" 2>&1); then
+	log WARN "version prune failed: $(printf '%s' "$pruned" | tr '\n' ' ')"
+	return
+	fi
+	if [[ -n "$pruned" ]]; then
+		log INFO "Pruned version dirs: $(printf '%s' "$pruned" | tr '\n' ' ')"
+	fi
 }
 
 ping_kuma_up() {
